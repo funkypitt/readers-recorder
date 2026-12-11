@@ -1,5 +1,6 @@
 package com.freedomfighter.readersrecorder.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
 import com.freedomfighter.readers.speech.whisper.Prompts
@@ -30,14 +31,10 @@ data class Settings(
      * heard: a recording plainly in another language is transcribed in that one, and says so.
      */
     val language: String = "",
-    /** Kind the next recording starts on: memo, lecture, conversation. */
-    val kind: String = "memo",
     /** Fetch the cleaned audio back and play it instead of the original. */
     val fetchCleaned: Boolean = true,
     /** Who transcribes: "phone" (whisper.cpp here, the default), "cloud" (the worker behind the WebDAV folder), "off". */
     val processing: String = "phone",
-    /** whisper.cpp model on the phone: base, small, medium. */
-    val model: String = "normal",
     /** Also make the normalised listening copy on the phone. */
     val cleanOnPhone: Boolean = true,
     /** Also write the main points of the transcript on the phone. Off until the model is fetched. */
@@ -69,13 +66,11 @@ class Prefs(context: Context) {
         username = sp.getString("username", "") ?: "",
         password = sp.getString("password", "") ?: "",
         language = storedLanguage(sp.getString("language", null)),
-        kind = sp.getString("kind", "memo") ?: "memo",
         fetchCleaned = sp.getBoolean("fetch_cleaned", true),
         // "cloud" only exists in the private build; a stored value from elsewhere falls back to the phone.
         processing = (sp.getString("processing", "phone") ?: "phone").let {
             if (it == "cloud" && !com.freedomfighter.readersrecorder.BuildConfig.PRIVATE) "phone" else it
         },
-        model = sp.getString("model", "normal") ?: "normal",
         cleanOnPhone = sp.getBoolean("clean_on_phone", true),
         summaryOnPhone = sp.getBoolean("summary_on_phone", false),
         summarySince = sp.getLong("summary_since", 0L)
@@ -90,10 +85,8 @@ class Prefs(context: Context) {
     fun setAccount(server: String, folder: String, username: String, password: String) =
         sp.edit().putString("server", normalizeServer(server)).putString("folder", folder.trim().ifBlank { "Recordings" }).putString("username", username.trim()).putString("password", password).apply()
     fun setLanguage(v: String) = sp.edit().putString("language", v.trim()).apply()
-    fun setKind(v: String) = sp.edit().putString("kind", v).apply()
     fun setFetchCleaned(v: Boolean) = sp.edit().putBoolean("fetch_cleaned", v).apply()
     fun setProcessing(v: String) = sp.edit().putString("processing", v).apply()
-    fun setModel(v: String) = sp.edit().putString("model", v).apply()
     fun setCleanOnPhone(v: Boolean) = sp.edit().putBoolean("clean_on_phone", v).apply()
     fun setSummaryOnPhone(v: Boolean) = sp.edit().putBoolean("summary_on_phone", v)
         .apply { if (v && !settings.value.summaryOnPhone) putLong("summary_since", System.currentTimeMillis()) }.apply()
@@ -101,6 +94,15 @@ class Prefs(context: Context) {
     fun nextTheme() = setTheme(Palettes.next(_settings.value.theme))
 
     companion object {
+        /** A "4 GB" phone reports ~3.6–3.8 GB total RAM; below that, large-v3-turbo (574 MB) struggles. */
+        private const val RECOMMENDED_MIN_RAM = 3_400_000_000L
+
+        fun hasRecommendedRam(ctx: Context): Boolean {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            return !am.isLowRamDevice && info.totalMem >= RECOMMENDED_MIN_RAM
+        }
+
         /** "123456" → the kDrive WebDAV root; a bare host gets https://; anything else is kept. */
         fun normalizeServer(raw: String): String {
             val t = raw.trim().trimEnd('/')
@@ -109,7 +111,6 @@ class Prefs(context: Context) {
             if (!t.contains("://")) return "https://$t"
             return t
         }
-        val KINDS = listOf("memo", "lecture", "conversation")
         fun deviceLanguage(): String = java.util.Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "en"
         /**
          * The setting as stored. The phone's language used to be the default, and it was never

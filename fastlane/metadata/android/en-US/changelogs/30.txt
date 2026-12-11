@@ -1,0 +1,1 @@
+Audio import, installed-models screen (download or delete models to reclaim space), careful Whisper model for all transcriptions, selectable transcripts, local audio/.txt copy export, −5 s / +10 s playback controls, Android 16 compatibility.

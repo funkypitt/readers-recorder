@@ -10,13 +10,13 @@ then transcribes it with WhisperX on the GPU. It leaves, beside `<base>.m4a`:
 
     <base>_nettoye.mp3     the cleaned, loudness-normalised audio (the phone fetches it)
     <base>_nettoyage.json  nettoyer.py's report
-    <base>.txt             the transcript, in paragraphs — speakers labelled for a conversation
+    <base>.txt             the transcript, in paragraphs — speakers labelled when >1 voice
     <base>.segments.json   the timed segments
     <base>.error.txt       only when something failed (the phone shows its first line)
 
 A recording is "done" when `<base>.txt` exists. `<base>.busy` marks work in progress so
-two workers never take the same file. The phone's `<base>.json` carries the title, the
-kind (memo / lecture / conversation) and the language hint.
+two workers never take the same file. The phone's `<base>.json` carries the title and the
+language hint.
 
     recorder_worker.py --folder ~/kDrive/Recordings            # the kDrive client's mirror
     recorder_worker.py --webdav https://ID.connect.kdrive.infomaniak.com/Recordings --user … --password …
@@ -233,9 +233,11 @@ def paragraphs(segments, speakers):
         last_end = seg["end"]
     if cur:
         out.append((cur_speaker, " ".join(cur)))
+    distinct = {seg.get("speaker") for seg in segments if seg.get("speaker")} if speakers else set()
+    show_speakers = len(distinct) >= 2
     lines = []
     for spk, text in out:
-        lines.append((f"{label(spk)}: " if speakers and spk else "") + text)
+        lines.append((f"{label(spk)}: " if show_speakers and spk else "") + text)
     return "\n\n".join(lines) + "\n"
 
 
@@ -367,8 +369,6 @@ def transcribe(audio, language, diarize, args):
                     speakers = True
                 except Exception as e:
                     log(f"diarization skipped: {e}")
-            else:
-                log("conversation, but no HF_TOKEN for diarization — plain transcript")
         del model
         if device == "cuda":
             torch.cuda.empty_cache()
@@ -379,8 +379,8 @@ def transcribe(audio, language, diarize, args):
 
 
 # ── summary of the transcript, by a local model through Ollama ────────────────
-KIND_WORDS = {"fr": {"memo": "un mémo", "lecture": "une conférence", "conversation": "une conversation"},
-              "en": {"memo": "a memo", "lecture": "a talk", "conversation": "a conversation"}}
+KIND_WORDS = {"fr": {"": "un enregistrement", "memo": "un mémo", "lecture": "une conférence", "conversation": "une conversation"},
+              "en": {"": "a recording", "memo": "a memo", "lecture": "a talk", "conversation": "a conversation"}}
 
 RESUME_ONE = {
     "fr": ("Voici la transcription automatique de {kind}. Écris en français, sans préambule :\n"
@@ -444,7 +444,7 @@ def summarize(text, kind, lang, args):
     if words < 120:
         return ""
     tongue = "fr" if (lang or "").lower().startswith("fr") else "en"
-    kind_word = KIND_WORDS[tongue].get(kind, KIND_WORDS[tongue]["memo"])
+    kind_word = KIND_WORDS[tongue].get(kind or "", KIND_WORDS[tongue][""])
     locked = False
     if not args.cpu:
         if free_vram_mib() >= args.resume_vram:
@@ -474,9 +474,9 @@ def process(folder, name, names, args):
             meta = json.loads(folder.read_text(f"{base}.json"))
         except Exception:
             pass
-    kind = meta.get("kind", "memo")
+    kind = meta.get("kind", "")
     language = (meta.get("language") or args.language or "").strip() or None
-    log(f"▶ {name}  ({kind}, language {language or 'detected'})")
+    log(f"▶ {name}  (language {language or 'detected'})")
     folder.write_text(f"{base}.busy", time.strftime("%Y-%m-%d %H:%M:%S"))
     work = Path(tempfile.mkdtemp(prefix="recorder_"))
     try:
@@ -492,11 +492,12 @@ def process(folder, name, names, args):
         # Transcribe the ORIGINAL: Whisper was trained on noisy speech and reads it well, while a
         # denoiser tuned for listening can strip exactly the cues it relies on (seen on a test
         # excerpt: the cleaned file gave hallucinations, the raw one a clean transcript).
-        segments, lang, speakers, heard, overruled = transcribe(src, language, kind == "conversation", args)
+        segments, lang, speakers, heard, overruled = transcribe(src, language, True, args)
         log(f"  transcribed in {time.time() - t0:.0f} s ({lang}, {len(segments)} segments)")
         text = paragraphs(segments, speakers) if segments else "(no speech detected)\n"
         folder.write_text(f"{base}.segments.json", json.dumps(
-            {"language": lang, "kind": kind, "speakers": speakers, "heard": heard,
+            {"language": lang, "speakers": speakers, "heard": heard,
+             **({"kind": kind} if kind else {}),
              **({"language_setting": overruled} if overruled else {}),
              "segments": [{"start": round(s["start"], 2), "end": round(s["end"], 2), "text": s.get("text", "").strip(),
                            **({"speaker": s.get("speaker")} if speakers else {})} for s in segments]},
@@ -587,7 +588,7 @@ def main():
                     pass
             try:
                 t0 = time.time()
-                summary = summarize(folder.read_text(n), meta.get("kind", "memo"), lang, args)
+                summary = summarize(folder.read_text(n), meta.get("kind", ""), lang, args)
                 if summary:
                     folder.write_text(f"{base}.resume.txt", summary + "\n")
                     log(f"✓ {base}.resume.txt in {time.time() - t0:.0f} s")

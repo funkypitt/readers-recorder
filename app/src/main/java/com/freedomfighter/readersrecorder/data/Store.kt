@@ -1,6 +1,12 @@
 package com.freedomfighter.readersrecorder.data
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
@@ -9,33 +15,33 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 
 /**
- * One recording. The audio lives in `files/recordings/<id>.m4a`; once the workstation
- * has cleaned it, `<id>.clean.mp3` sits beside it and is what plays. The transcript is
- * `<id>.txt`. On the server everything shares [base]: `<base>.m4a`, `<base>.json` (what the
- * phone knows), `<base>_nettoye.mp3` and `<base>.txt` (what the worker adds).
+ * One recording or imported audio file. The audio lives in `files/recordings/<id>.<ext>`; once
+ * cleaned, `<id>.clean.m4a` (or `.mp3` from the workstation) sits beside it and is what plays.
+ * The transcript is `<id>.txt`. On the server everything shares [base].
  */
 data class Recording(
     val id: String,
     val title: String,
     val createdAt: Long,
     val durationMs: Long,
-    val kind: String,
-    val uploaded: Boolean,
-    val cleaned: Boolean,
-    val transcribed: Boolean,
-    /** Last sync error for this recording, if any. */
+    /** Legacy category kept only so older untitled recordings keep their server file stem. */
+    val kind: String = "",
+    val uploaded: Boolean = false,
+    val cleaned: Boolean = false,
+    val transcribed: Boolean = false,
+    /** Last sync or transcription error for this recording, if any. */
     val error: String = "",
     /** Who transcribes THIS one: "phone", "cloud", or "" = whatever the settings say. */
     val via: String = "",
-    /** True once the user typed a title; until then the title is automatic (date, then the transcript's first words). */
+    /** True once the user typed a title (or imported a named file); until then the title is automatic. */
     val named: Boolean = false,
     /**
      * How many times the phone has begun to write the main points of this recording. Counted
      * before the attempt, never after: a summary that ends by killing the application would
-     * otherwise be started again for ever — which is exactly what happened the first time this
-     * was built. Past [MAX_SUMMARY_TRIES] the recording is simply left alone.
+     * otherwise be started again for ever. Past [MAX_SUMMARY_TRIES] the recording is left alone.
      */
     val summaryTries: Int = 0,
     /** Asked for by hand from the recording's menu: summarised even though it predates the option. */
@@ -54,7 +60,9 @@ data class Recording(
     /** [spoken] was found by listening to the recording (rather than taken as chosen). */
     val heard: Boolean = false,
     /** The setting's language, when the recording plainly spoke another and was transcribed in that one. */
-    val overruled: String = ""
+    val overruled: String = "",
+    /** Audio container extension on disk ("m4a" for mic recordings, original extension for imports). */
+    val ext: String = "m4a"
 ) {
     /** The date and time, shown small under the title. */
     val whenLabel: String get() = defaultTitle(createdAt)
@@ -65,9 +73,13 @@ data class Recording(
     /** Server-side stem: date and time, then the title, safe for any file system. */
     val base: String get() {
         val d = Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm"))
-        // Only a title typed by hand goes into the file name: automatic ones change when the transcript arrives.
+        // Only a title typed by hand (or an imported file's name) goes into the file name: automatic ones change when the transcript arrives.
         val t = title.trim().replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().take(60)
-        return if (!named || t.isEmpty()) "${d}_$kind" else "${d}_$t"
+        return when {
+            named && t.isNotEmpty() -> "${d}_$t"
+            kind.isNotBlank() -> "${d}_$kind"
+            else -> "${d}_${id.take(4)}"
+        }
     }
     val status: String get() = when { transcribed -> "transcribed"; cleaned -> "cleaned"; uploaded -> "uploaded"; else -> "phone" }
 
@@ -81,8 +93,14 @@ data class Recording(
     companion object {
         /** Two goes at the summary, then never again unless it is asked for by hand. */
         const val MAX_SUMMARY_TRIES = 2
+        val KNOWN_AUDIO_EXTS = setOf("m4a", "mp3", "ogg", "opus", "wav", "flac", "aac", "amr", "3gp", "mp4", "webm")
+
         fun defaultTitle(createdAt: Long): String =
             Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm")).lowercase()
+
+        /** Safe file name stem for an exported copy of [title]. */
+        fun safeFileName(title: String, fallback: String = "recording"): String =
+            title.trim().replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").replace(Regex("\\s+"), " ").trim().take(80).ifBlank { fallback }
 
         /** The transcript's first words as a title (about 40 characters, cut at a word), or null when there is nothing usable. */
         fun titleFrom(transcript: String): String? {
@@ -110,23 +128,28 @@ class Store(context: Context) {
         val arr = JSONArray(index.readText())
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            Recording(o.getString("id"), o.optString("title"), o.getLong("createdAt"), o.optLong("durationMs"), o.optString("kind", "memo"),
+            Recording(o.getString("id"), o.optString("title"), o.getLong("createdAt"), o.optLong("durationMs"), o.optString("kind", ""),
                 o.optBoolean("uploaded"), o.optBoolean("cleaned"), o.optBoolean("transcribed"), o.optString("error"), o.optString("via"),
                 // older entries: a title that is not the date was typed by hand
                 o.optBoolean("named", o.optString("title").let { it.isNotBlank() && it != Recording.defaultTitle(o.getLong("createdAt")) }),
                 o.optInt("summaryTries"), o.optBoolean("summaryAsked"),
                 o.optString("language"), o.optBoolean("languageSure"), o.optString("doubt"),
-                o.optString("spoken"), o.optBoolean("heard"), o.optString("overruled"))
+                o.optString("spoken"), o.optBoolean("heard"), o.optString("overruled"),
+                o.optString("ext", "m4a").ifBlank { "m4a" })
         }.sortedByDescending { it.createdAt }
     }.getOrDefault(emptyList())
 
     @Synchronized private fun save(list: List<Recording>) {
         val arr = JSONArray()
         list.forEach { r ->
-            arr.put(JSONObject().put("id", r.id).put("title", r.title).put("createdAt", r.createdAt).put("durationMs", r.durationMs).put("kind", r.kind)
-                .put("uploaded", r.uploaded).put("cleaned", r.cleaned).put("transcribed", r.transcribed).put("error", r.error).put("via", r.via).put("named", r.named).put("summaryTries", r.summaryTries).put("summaryAsked", r.summaryAsked)
+            val o = JSONObject().put("id", r.id).put("title", r.title).put("createdAt", r.createdAt).put("durationMs", r.durationMs)
+                .put("uploaded", r.uploaded).put("cleaned", r.cleaned).put("transcribed", r.transcribed).put("error", r.error).put("via", r.via).put("named", r.named)
+                .put("summaryTries", r.summaryTries).put("summaryAsked", r.summaryAsked)
                 .put("language", r.language).put("languageSure", r.languageSure).put("doubt", r.doubt)
-                .put("spoken", r.spoken).put("heard", r.heard).put("overruled", r.overruled))
+                .put("spoken", r.spoken).put("heard", r.heard).put("overruled", r.overruled)
+            if (r.kind.isNotBlank()) o.put("kind", r.kind)
+            if (r.ext != "m4a") o.put("ext", r.ext)
+            arr.put(o)
         }
         val tmp = File(index.parentFile, "recordings.json.tmp")
         tmp.writeText(arr.toString())
@@ -136,7 +159,7 @@ class Store(context: Context) {
     }
 
     fun get(id: String): Recording? = _recordings.value.firstOrNull { it.id == id }
-    fun audio(r: Recording): File = File(dir, "${r.id}.m4a")
+    fun audio(r: Recording): File = File(dir, "${r.id}.${r.ext}")
     fun cleanAudio(r: Recording): File = listOf("m4a", "mp3").map { File(dir, "${r.id}.clean.$it") }.firstOrNull { it.exists() } ?: File(dir, "${r.id}.clean.mp3")
     fun cleanTarget(r: Recording, ext: String): File = File(dir, "${r.id}.clean.$ext")
     fun segmentsFile(r: Recording): File = File(dir, "${r.id}.segments.json")
@@ -148,11 +171,19 @@ class Store(context: Context) {
     fun playable(r: Recording): File = cleanAudio(r).takeIf { r.cleaned && it.exists() } ?: audio(r)
     fun transcriptFile(r: Recording): File = File(dir, "${r.id}.txt")
     fun transcript(r: Recording): String = transcriptFile(r).takeIf { it.exists() }?.readText() ?: ""
-    /** The summary lives beside the transcript; its presence is the only record that it exists,
-     *  so an older index needs no migration and a deleted file simply means "no summary". */
+    /** The summary lives beside the transcript; its presence is the only record that it exists. */
     fun summaryFile(r: Recording): File = File(dir, "${r.id}.resume.txt")
     fun summary(r: Recording): String = summaryFile(r).takeIf { it.exists() }?.readText() ?: ""
     fun setSummary(r: Recording, text: String) { summaryFile(r).writeText(text) }
+
+    /** The text to share or export as `.txt`: main points at the head when written, then the transcript. */
+    fun exportText(r: Recording, summaryHeading: String): String {
+        val tr = transcript(r).trim()
+        val pts = summary(r).trim()
+        if (pts.isEmpty()) return tr
+        return summaryHeading.uppercase() + "\n" + pts + "\n\n\n" + tr
+    }
+
     /** Count the attempt before making it, so a summary that kills the application still counts. */
     fun countSummaryTry(r: Recording) = update(r.id) { it.copy(summaryTries = it.summaryTries + 1) }
     /** Ask for the points by name: on a recording that used up its goes, or one older than the option. */
@@ -172,10 +203,109 @@ class Store(context: Context) {
         update(r.copy(transcribed = true, error = "", title = auto))
     }
 
+    /** Clear an existing transcript (and its summary) so the phone transcribes this recording again in [language]. */
+    fun prepareTranscribe(r: Recording, language: String) {
+        transcriptFile(r).delete()
+        segmentsFile(r).delete()
+        summaryFile(r).delete()
+        val title = if (r.named) r.title else Recording.defaultTitle(r.createdAt)
+        update(r.copy(
+            title = title,
+            transcribed = false,
+            error = "",
+            doubt = "",
+            languageSure = false,
+            language = language.ifBlank { "auto" },
+            spoken = "",
+            heard = false,
+            overruled = "",
+            summaryTries = 0
+        ))
+    }
+
     /** A title typed by hand; blank goes back to automatic. */
     fun rename(r: Recording, title: String): Recording {
         val t = title.trim()
         val new = if (t.isEmpty()) r.copy(named = false, title = Recording.titleFrom(transcript(r)) ?: Recording.defaultTitle(r.createdAt)) else r.copy(named = true, title = t)
         update(new); return new
+    }
+
+    /**
+     * Copy an external audio file into `files/recordings/` so it can be played, cleaned,
+     * transcribed, summarised and synced like any microphone recording. Call off the main thread.
+     */
+    fun importAudio(context: Context, uri: Uri): Recording? {
+        val cr = context.contentResolver
+        val rawName = runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: ""
+        val mime = cr.getType(uri) ?: ""
+        val rawExt = rawName.substringAfterLast('.', "").lowercase()
+        val mimeExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.lowercase().orEmpty()
+        val ext = when {
+            rawExt in Recording.KNOWN_AUDIO_EXTS -> rawExt
+            mimeExt in Recording.KNOWN_AUDIO_EXTS -> mimeExt
+            mime == "audio/mpeg" -> "mp3"
+            mime == "audio/ogg" || mime == "application/ogg" -> "ogg"
+            mime == "audio/wav" || mime == "audio/x-wav" -> "wav"
+            mime == "audio/flac" || mime == "audio/x-flac" -> "flac"
+            else -> "m4a"
+        }
+        val id = UUID.randomUUID().toString()
+        val target = File(dir, "$id.$ext")
+        val copied = runCatching {
+            cr.openInputStream(uri)!!.use { input -> target.outputStream().use { out -> input.copyTo(out, 256 * 1024) } }
+        }.isSuccess
+        if (!copied || !target.exists() || target.length() == 0L) {
+            target.delete()
+            return null
+        }
+        val duration = measureDurationMs(target)
+        if (duration <= 0L) {
+            target.delete()
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val stem = rawName.substringBeforeLast('.').ifBlank { rawName }.trim()
+        val hasTitle = stem.isNotBlank() && !stem.equals("audio", ignoreCase = true)
+        val rec = Recording(
+            id = id,
+            title = if (hasTitle) stem else Recording.defaultTitle(now),
+            createdAt = now,
+            durationMs = duration,
+            named = hasTitle,
+            ext = ext
+        )
+        add(rec)
+        return rec
+    }
+
+    private fun measureDurationMs(file: File): Long {
+        val fromMeta = runCatching {
+            MediaMetadataRetriever().use { m ->
+                m.setDataSource(file.absolutePath)
+                m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            }
+        }.getOrNull() ?: 0L
+        if (fromMeta > 0L) return fromMeta
+        return runCatching {
+            val ex = MediaExtractor()
+            try {
+                ex.setDataSource(file.absolutePath)
+                var dur = 0L
+                for (i in 0 until ex.trackCount) {
+                    val fmt = ex.getTrackFormat(i)
+                    if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true && fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        dur = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                        break
+                    }
+                }
+                dur
+            } finally {
+                ex.release()
+            }
+        }.getOrDefault(0L)
     }
 }

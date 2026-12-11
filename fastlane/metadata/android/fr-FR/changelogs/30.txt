@@ -1,0 +1,1 @@
+Import de fichiers audio, écran de gestion des modèles installés (téléchargement et suppression), modèle Whisper soigné unique, texte sélectionnable, enregistrement d'une copie locale (.txt et audio), touches −5 s / +10 s au lecteur, compatibilité Android 16.

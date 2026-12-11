@@ -83,18 +83,12 @@ class RecordService : Service() {
         file = File(app.store.dir, "$id.m4a")
         startedAt = System.currentTimeMillis()
         elapsedBefore = 0L; stretchStart = SystemClock.elapsedRealtime(); paused = false
-        goForeground()
+        if (!goForeground()) { stopSelf(); return }
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ReadersRecorder:record").apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
         runCatching {
             recorder = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()).apply {
-                // Memos: the voice-recognition source (light processing, steady level). Lectures and
-                // conversations: the unprocessed source when the phone offers it, so the workstation's
-                // cleaning starts from the raw signal rather than from the phone's own noise gating.
-                val kind = app.prefs.settings.value.kind
-                val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-                val unprocessed = kind != "memo" && am.getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-                setAudioSource(if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else if (kind == "memo") MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.MIC)
+                setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
@@ -105,7 +99,7 @@ class RecordService : Service() {
                 start()
             }
             // The entry exists from the first second, so a crash never loses the file.
-            app.store.add(Recording(id, Recording.defaultTitle(startedAt), startedAt, 0L, app.prefs.settings.value.kind, uploaded = false, cleaned = false, transcribed = false, via = via))
+            app.store.add(Recording(id, Recording.defaultTitle(startedAt), startedAt, 0L, uploaded = false, cleaned = false, transcribed = false, via = via))
             Live.recording = true; Live.paused = false; Live.id = id; Live.startedAt = startedAt; Live.elapsedMs = 0L
             startTicker()
         }.onFailure { release(); stopSelf() }
@@ -177,9 +171,16 @@ class RecordService : Service() {
 
     // ---- notification ----
 
-    private fun goForeground() {
+    private fun goForeground(): Boolean {
         val n = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(NOTIF_ID, n)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            else startForeground(NOTIF_ID, n)
+            true
+        } catch (_: IllegalStateException) {
+            // Android 15+: microphone foreground service cannot start from the background.
+            false
+        }
     }
 
     private fun pushNotification() = (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification())
@@ -189,7 +190,7 @@ class RecordService : Service() {
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW).apply {
             description = getString(R.string.channel_desc); setSound(null, null); enableVibration(false)
         })
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(if (paused) R.string.notif_paused else R.string.notif_recording))
             .setSmallIcon(R.drawable.ic_mic)
@@ -228,8 +229,8 @@ class RecordService : Service() {
         private const val NOTIF_ID = 1
 
         fun intent(ctx: Context, action: String): Intent = Intent(ctx, RecordService::class.java).setAction(action)
-        fun send(ctx: Context, action: String) = ContextCompat.startForegroundService(ctx, intent(ctx, action))
-        fun start(ctx: Context, via: String = "") = ContextCompat.startForegroundService(ctx, intent(ctx, ACTION_START).putExtra(EXTRA_VIA, via))
+        fun send(ctx: Context, action: String) { runCatching { ContextCompat.startForegroundService(ctx, intent(ctx, action)) } }
+        fun start(ctx: Context, via: String = "") { runCatching { ContextCompat.startForegroundService(ctx, intent(ctx, ACTION_START).putExtra(EXTRA_VIA, via)) } }
         fun stop(ctx: Context) = send(ctx, ACTION_STOP)
         fun pause(ctx: Context) = send(ctx, ACTION_PAUSE)
         fun resume(ctx: Context) = send(ctx, ACTION_RESUME)

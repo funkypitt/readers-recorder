@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup (Android 6-11): keep settings only; downloaded models (up to 2.7 GB) and audio
+     recordings would exceed Android's 25 MB cloud-backup quota. -->
+<full-backup-content>
+    <exclude domain="file" path="models" />
+    <exclude domain="file" path="recordings" />
+    <exclude domain="file" path="recordings.json" />
+</full-backup-content>

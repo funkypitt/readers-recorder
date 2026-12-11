@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: cloud backup keeps settings (excluding models and audio to stay within the 25 MB
+     quota); direct device-to-device migration carries recordings and transcripts along, leaving
+     only the replaceable model weights out. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="models" />
+        <exclude domain="file" path="recordings" />
+        <exclude domain="file" path="recordings.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="models" />
+    </device-transfer>
+</data-extraction-rules>

@@ -52,7 +52,7 @@ class PlayerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        goForeground()
+        if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
         val id = intent?.getStringExtra(EXTRA_ID) ?: ""
         when (intent?.action) {
             ACTION_TOGGLE -> when {
@@ -64,6 +64,7 @@ class PlayerService : Service() {
             ACTION_PAUSE -> pause()
             ACTION_RESUME -> resume()
             ACTION_SEEK -> seek(intent.getIntExtra(EXTRA_POSITION, 0))
+            ACTION_SEEK_BY -> seekBy(id, intent.getIntExtra(EXTRA_DELTA, 0))
             ACTION_STOP -> stopAll()
         }
         if (player == null) stopAll()
@@ -115,9 +116,21 @@ class PlayerService : Service() {
 
     private fun seek(positionMs: Int) {
         val p = player ?: return
-        runCatching { p.seekTo(positionMs) }
-        Live.positionMs = positionMs.toLong(); Live.at = System.currentTimeMillis()
+        val dur = runCatching { p.duration }.getOrDefault(0)
+        val clamped = if (dur > 0) positionMs.coerceIn(0, dur) else positionMs.coerceAtLeast(0)
+        runCatching { p.seekTo(clamped) }
+        Live.positionMs = clamped.toLong(); Live.at = System.currentTimeMillis()
         changed()
+    }
+
+    private fun seekBy(id: String, deltaMs: Int) {
+        val p = player
+        if (p != null && (id.isBlank() || Live.id == id)) {
+            val cur = runCatching { p.currentPosition }.getOrDefault(Live.positionMs.toInt())
+            seek(cur + deltaMs)
+        } else if (id.isNotBlank() && deltaMs > 0) {
+            play(id, deltaMs)
+        }
     }
 
     private fun startTicker() {
@@ -169,9 +182,15 @@ class PlayerService : Service() {
 
     // ---- notification ----
 
-    private fun goForeground() {
+    private fun goForeground(): Boolean {
         val n = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(NOTIF_ID, n)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            else startForeground(NOTIF_ID, n)
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
     }
 
     private fun pushNotification() = (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification())
@@ -180,7 +199,7 @@ class PlayerService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, getString(R.string.channel_playback), NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null); enableVibration(false) })
         val title = (application as App).store.get(Live.id)?.title ?: getString(R.string.app_title)
-        val open = PendingIntent.getActivity(this, 5, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 5, Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setSmallIcon(R.drawable.ic_mic)
@@ -212,9 +231,11 @@ class PlayerService : Service() {
         const val ACTION_PAUSE = "com.freedomfighter.readersrecorder.PLAY_PAUSE"
         const val ACTION_RESUME = "com.freedomfighter.readersrecorder.PLAY_RESUME"
         const val ACTION_SEEK = "com.freedomfighter.readersrecorder.PLAY_SEEK"
+        const val ACTION_SEEK_BY = "com.freedomfighter.readersrecorder.PLAY_SEEK_BY"
         const val ACTION_STOP = "com.freedomfighter.readersrecorder.PLAY_STOP"
         const val EXTRA_ID = "id"
         const val EXTRA_POSITION = "position_ms"
+        const val EXTRA_DELTA = "delta_ms"
         private const val CHANNEL_ID = "playback"
         private const val NOTIF_ID = 3
 
@@ -224,6 +245,7 @@ class PlayerService : Service() {
         fun toggle(ctx: Context, id: String) = send(ctx, intent(ctx, ACTION_TOGGLE, id))
         fun play(ctx: Context, id: String, positionMs: Int) = send(ctx, intent(ctx, ACTION_PLAY, id, positionMs))
         fun seek(ctx: Context, positionMs: Int) = send(ctx, intent(ctx, ACTION_SEEK, positionMs = positionMs))
+        fun seekBy(ctx: Context, id: String, deltaMs: Int) = send(ctx, Intent(ctx, PlayerService::class.java).setAction(ACTION_SEEK_BY).putExtra(EXTRA_ID, id).putExtra(EXTRA_DELTA, deltaMs))
         fun stop(ctx: Context) { if (Live.id.isNotBlank()) send(ctx, intent(ctx, ACTION_STOP)) }
     }
 }

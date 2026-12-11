@@ -1,13 +1,11 @@
-Un enregistreur vocal noir et blanc, texte seulement, pensé pour les téléphones e-ink et pour qui veut que ses enregistrements restent les siens. Pas d'icônes, pas de couleurs : blanc sur noir ou noir sur blanc, serif, sans ou mono, trois tailles de texte. Fait partie de la famille Reader's (Reader's Launcher, Notes, Tasks, Calendar…). Une réponse au Pixel Recorder qui garde vos enregistrements hors des serveurs de Google.
+Reader's Recorder enregistre la voix d'un toucher — écran éteint compris — ou importe un fichier audio existant, puis le transcrit entièrement sur le téléphone. Interface texte épurée sans icônes (noir et blanc ou palettes douces, trois polices, trois tailles), pensée pour la lisibilité et la sobriété numérique.
 
-• Une liste, du plus récent au plus ancien : titre, durée, genre, où il en est. L'action fréquente, ● enregistrer, est une ligne inversée au bas de la liste ; le widget et la tuile du lanceur font pareil en un tap.
-• Page d'enregistrement : le temps qui court, en grand ; une ligne de niveau ; le genre (mémo, cours, conversation, un tap pour changer) ; pause et ■ stop. L'enregistrement tourne dans un service au premier plan sous verrou d'éveil, avec une notification silencieuse portant pause et stop, l'écran peut donc s'éteindre. AAC 128 kb/s, 48 kHz mono ; cours et conversations utilisent la source audio non traitée du téléphone quand il en offre une.
-• Page d'un enregistrement : lecture/pause avec une règle de position, la transcription en paragraphes, renommer, partager l'audio ou la transcription, supprimer.
-• Transcription sur le téléphone avec whisper.cpp, et normalisation du volume, sans aucun serveur.
-• Dossier cloud optionnel sur votre propre serveur WebDAV (Infomaniak kDrive, Nextcloud…), réglé en trois questions, où votre propre ordinateur peut nettoyer le son et le transcrire avec WhisperX grâce au script du dépôt de l'application ; la transcription et l'audio nettoyé reviennent sur le téléphone. Par défaut rien ne quitte le téléphone.
+Ce qui la distingue :
+• Transcription soignée hors ligne (Whisper large-v3-turbo, 574 Mo téléchargés une seule fois) : langue reconnue en écoutant, ponctuation et découpage en paragraphes aux pauses et aux changements de voix.
+• Copie d'écoute nivelée sur l'appareil : coupe-bas 60 Hz, nivelage par tours de parole quand une voix est plus éloignée du téléphone, volume normalisé à −19 LUFS sans compression.
+• Points principaux (bêta, facultatif, téléphones de 6 Go de RAM et plus) rédigés localement, gestion et suppression en un toucher des modèles installés.
+• Export local (.txt, audio), envoi direct vers Reader's Notes et export facultatif vers votre propre dossier WebDAV (kDrive, Nextcloud…). Deux widgets d'écran d'accueil (enregistrer, écouter).
 
-Un widget standard pour n'importe quel lanceur : ● enregistrer avec le dernier enregistrement dessous, un chronomètre en direct et ■ pendant l'enregistrement. Reader's Launcher montre la même chose sur sa tuile enregistreur, et son texte ouvre le dernier enregistrement, la transcription à un tap.
+Appareil requis : téléphone 64 bits récent (4 Go de mémoire vive ou plus recommandés ; la transcription privilégie la précision à la vitesse).
 
-Pas de compte ailleurs que sur votre propre serveur, pas de pistage. Anglais, français, allemand, espagnol, portugais, russe. Logiciel libre, licence MIT.
-
-Pierre Gallaz · développé avec Claude Code
+Aucun compte, aucune publicité, aucun pistage : par défaut rien ne quitte le téléphone. Six langues (français, anglais, allemand, espagnol, portugais, russe). Logiciel libre sous licence MIT.

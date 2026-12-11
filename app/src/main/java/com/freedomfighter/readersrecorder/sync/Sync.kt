@@ -31,7 +31,7 @@ object Sync {
             val f = store.audio(r)
             if (!f.exists()) continue
             try {
-                dav.putFile(folder + encodeSegment(r.base + ".m4a"), f, "audio/mp4")
+                dav.putFile(folder + encodeSegment("${r.base}.${r.ext}"), f, mimeForExt(r.ext))
                 dav.put(folder + encodeSegment(r.base + ".json"), meta(r, s).toString(2))
                 // Transcribed here already: send the text along, so the workstation leaves this one alone.
                 if (r.transcribed) dav.put(folder + encodeSegment(r.base + ".txt"), store.transcript(r))
@@ -109,8 +109,19 @@ object Sync {
         if (store.summaryFile(r).exists()) dav.put(folder + encodeSegment(r.base + ".resume.txt"), store.summary(r))
     }
 
+    private fun mimeForExt(ext: String): String = when (ext.lowercase()) {
+        "mp3" -> "audio/mpeg"
+        "ogg", "opus" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        "webm" -> "audio/webm"
+        else -> "audio/mp4"
+    }
+
     fun meta(r: Recording, s: Settings): JSONObject = JSONObject()
-        .put("title", r.title).put("kind", r.kind).put("createdAt", r.createdAt).put("durationMs", r.durationMs)
+        .put("title", r.title).put("createdAt", r.createdAt).put("durationMs", r.durationMs)
+        .apply { if (r.kind.isNotBlank()) put("kind", r.kind) }
         // "" = the computer finds the language by listening, as the phone does.
         .put("language", r.chosenLanguage(s.language).first).put("app", "readers-recorder")
 
@@ -118,13 +129,23 @@ object Sync {
     fun deleteRemote(r: Recording, s: Settings) {
         if (!s.configured) return
         val dav = WebDav(s.username, s.password)
-        for (suffix in listOf(".m4a", ".json", ".txt", "_nettoye.m4a", "_nettoye.mp3", "_nettoyage.json", ".segments.json", ".resume.txt", ".error.txt")) runCatching { dav.delete(s.folderUrl + encodeSegment(r.base + suffix)) }
+        for (suffix in (setOf(".${r.ext}", ".m4a", ".json", ".txt", "_nettoye.m4a", "_nettoye.mp3", "_nettoyage.json", ".segments.json", ".resume.txt", ".error.txt")))
+            runCatching { dav.delete(s.folderUrl + encodeSegment(r.base + suffix)) }
+    }
+
+    /** Remove only the remote transcript and summary before a re-transcription, so the catch-up uploads the new text. */
+    fun deleteRemoteTranscript(r: Recording, s: Settings) {
+        if (!s.configured || !r.uploaded) return
+        val dav = WebDav(s.username, s.password)
+        for (suffix in listOf(".txt", ".resume.txt", ".segments.json", ".error.txt"))
+            runCatching { dav.delete(s.folderUrl + encodeSegment(r.base + suffix)) }
     }
 
     /** After a rename the server files must follow the new base. */
     fun renameRemote(old: Recording, new: Recording, s: Settings) {
         if (!s.configured || old.base == new.base || !old.uploaded) return
         val dav = WebDav(s.username, s.password)
-        for (suffix in listOf(".m4a", ".json", ".txt", "_nettoye.m4a", "_nettoye.mp3", "_nettoyage.json", ".segments.json", ".resume.txt")) runCatching { dav.move(s.folderUrl + encodeSegment(old.base + suffix), s.folderUrl + encodeSegment(new.base + suffix)) }
+        for (suffix in (setOf(".${old.ext}", ".m4a", ".json", ".txt", "_nettoye.m4a", "_nettoye.mp3", "_nettoyage.json", ".segments.json", ".resume.txt")))
+            runCatching { dav.move(s.folderUrl + encodeSegment(old.base + suffix), s.folderUrl + encodeSegment(new.base + suffix)) }
     }
 }

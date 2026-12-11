@@ -19,14 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.freedomfighter.readers.speech.audio.Decode16k
-import com.freedomfighter.readersrecorder.audio.Normalize
-import com.freedomfighter.readers.speech.audio.Pcm
-import com.freedomfighter.readers.speech.audio.Resample
-import com.freedomfighter.readersrecorder.data.LanguageChoice
-import com.freedomfighter.readersrecorder.data.Prefs
-import com.freedomfighter.readersrecorder.data.Recording
-import com.freedomfighter.readers.speech.summary.SummaryModel
 import com.freedomfighter.readers.speech.summary.Summariser
+import com.freedomfighter.readers.speech.summary.SummaryModel
 import com.freedomfighter.readers.speech.whisper.Language
 import com.freedomfighter.readers.speech.whisper.Models
 import com.freedomfighter.readers.speech.whisper.Paragraphs
@@ -36,10 +30,17 @@ import com.freedomfighter.readers.speech.whisper.Vad
 import com.freedomfighter.readers.speech.whisper.Voices
 import com.freedomfighter.readers.speech.whisper.WhisperLib
 import com.freedomfighter.readers.speech.whisper.WhisperSession
+import com.freedomfighter.readersrecorder.audio.Normalize
+import com.freedomfighter.readersrecorder.data.InstalledModels
+import com.freedomfighter.readersrecorder.data.LanguageChoice
+import com.freedomfighter.readersrecorder.data.Prefs
+import com.freedomfighter.readersrecorder.data.Recording
+import com.freedomfighter.readersrecorder.data.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -47,11 +48,10 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The phone's own worker: a foreground service that, one recording at a time, normalises the
- * sound into `<id>.clean.m4a` and transcribes the original with whisper.cpp into `<id>.txt`.
- * It runs after each recording when the phone is the transcriber (the default), fetching the
- * model on first use. Heavy work on a single background thread; the notification shows
- * where it stands and offers to stop.
+ * The phone's own worker: a foreground service that, one recording at a time, transcribes the
+ * original with whisper.cpp (`large-v3-turbo`) into `<id>.txt`, normalises the sound into
+ * `<id>.clean.m4a`, and optionally writes the main points. Heavy work runs on a single background
+ * thread; the notification shows where it stands and offers to stop.
  */
 class ProcessService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -59,7 +59,9 @@ class ProcessService : Service() {
     private var lock: PowerManager.WakeLock? = null
     private var running = false
     private var lastStartId = 0
-    /** Asked for by the settings row: fetch the model that writes the main points. */
+    /** Asked for from the installed-models screen: fetch the transcription model. */
+    private val wantWhisper = AtomicBoolean(false)
+    /** Asked for by the settings or installed-models screen: fetch the summary model. */
     private val wantModel = AtomicBoolean(false)
     /** Recordings whose summary failed while this service was up: not tried again before it restarts. */
     private val summaryFailedHere = mutableSetOf<String>()
@@ -68,10 +70,17 @@ class ProcessService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        goForeground()
+        if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
-            ACTION_CANCEL -> { cancelled.set(true); WhisperLib.cancel(); if (!running) finish() }
+            ACTION_CANCEL -> {
+                wantWhisper.set(false)
+                wantModel.set(false)
+                cancelled.set(true)
+                WhisperLib.cancel()
+                if (!running) finish()
+            }
             else -> {
+                if (intent?.action == ACTION_FETCH_WHISPER) wantWhisper.set(true)
                 if (intent?.action == ACTION_FETCH_MODEL) wantModel.set(true)
                 // A stop used to leave `cancelled` set for the life of the instance, so work asked
                 // for right after it was dropped without a word. A new pass starts clean.
@@ -88,6 +97,7 @@ class ProcessService : Service() {
         val ticker = scope.launch { while (isActive) { pushNotification(); delay(1500) } }
         try {
             while (!cancelled.get()) {
+                if (wantWhisper.compareAndSet(true, false)) { fetchWhisperModel(app); continue }
                 if (wantModel.compareAndSet(true, false)) { fetchSummaryModel(app); continue }
                 val s = app.prefs.settings.value
                 val r = app.store.recordings.value.firstOrNull {
@@ -95,7 +105,7 @@ class ProcessService : Service() {
                 } ?: break
                 Live.id = r.id; Live.percent = 0; Live.language = ""
                 try {
-                    withContext(Dispatchers.Default) { processOne(app, r, s.language, s.model) }
+                    withContext(Dispatchers.Default) { processOne(app, r, s.language) }
                 } catch (e: Exception) {
                     if (!cancelled.get()) app.store.update(r.id) { it.copy(error = Errors.describe(this@ProcessService, e, R.string.error_transcription)) }
                 }
@@ -109,12 +119,25 @@ class ProcessService : Service() {
         }
     }
 
+    private suspend fun fetchWhisperModel(app: App) {
+        Live.id = ""; Live.phase = "model"; Live.percent = 0
+        app.whisperError.value = ""
+        try {
+            withContext(Dispatchers.IO) {
+                InstalledModels.checkWhisperSpace(this@ProcessService)
+                Models.download(this@ProcessService, InstalledModels.WHISPER, { Live.percent = it.coerceIn(0, 100) }, { cancelled.get() })
+            }
+        } catch (e: Exception) {
+            if (!cancelled.get()) app.whisperError.value = Errors.describe(this@ProcessService, e, R.string.error_download)
+        } finally {
+            Live.phase = ""; Live.percent = 0
+        }
+    }
+
     /**
      * The two gigabytes of the model that writes the points, fetched here rather than in a
-     * coroutine of the application: such a coroutine dies with the process, and Android ends a
-     * backgrounded process long before a download of this size is over. Under the service's
-     * notification and wake lock the phone stays on it, and an interrupted download carries on
-     * from where it stopped.
+     * coroutine of the application: under the service's notification and wake lock the phone stays
+     * on it, and an interrupted download carries on from where it stopped.
      */
     private suspend fun fetchSummaryModel(app: App) {
         Live.id = ""; Live.phase = "model"; Live.percent = 0
@@ -131,7 +154,7 @@ class ProcessService : Service() {
         }
     }
 
-    private fun processOne(app: App, r: Recording, language: String, modelKey: String) {
+    private fun processOne(app: App, r: Recording, language: String) {
         val store = app.store
         // Already transcribed: the only thing left is the summary, which the option may have been
         // turned on long after the recording was made.
@@ -142,10 +165,13 @@ class ProcessService : Service() {
         var heardIt = false
         var overruled = ""
         val totalMs = r.durationMs.coerceAtLeast(1)
-        // 1. the model, fetched once
-        val model = Models.byKey(modelKey)
-        if (!Models.isDownloaded(this, model)) {
-            Live.phase = "model"; Models.download(this, model, onProgress = { Live.percent = it }, cancelled = { cancelled.get() })
+        // 1. the careful model (large-v3-turbo), fetched once
+        val model = InstalledModels.WHISPER
+        app.whisperError.value = ""
+        if (!InstalledModels.whisperAvailable(this)) {
+            Live.phase = "model"
+            InstalledModels.checkWhisperSpace(this)
+            Models.download(this, model, onProgress = { Live.percent = it }, cancelled = { cancelled.get() })
             if (cancelled.get()) return
         }
         // Ours, or the sibling app's copy by file descriptor: either way a path whisper reads.
@@ -157,16 +183,12 @@ class ProcessService : Service() {
         var detected = ""
         var aborted = false
         handle.use { WhisperSession(handle.path, Vad.modelPath(this), Voices.load(this)).use { session ->
-            // Before the first piece: which language is spoken, from several passages of speech —
-            // to tell whisper, or to check the language chosen. Skipped only when the person has
-            // already confirmed a language the recording did not seem to speak.
+            // Before the first piece: which language is spoken, from several passages of speech.
             if (LanguageChoice.listens(chosen, r.languageSure)) {
                 Live.phase = "language"; Live.percent = 0
                 val heard = listen(src, r.durationMs * 16, session)
                 if (cancelled.get()) return
                 val o = LanguageChoice.decide(chosen, fromSetting, r.languageSure, heard)
-                // Chosen by hand for this recording, and plainly not what it speaks: the person
-                // is asked on the recording's page before minutes go into the wrong language.
                 if (o.ask.isNotBlank()) { store.update(r.id) { it.copy(doubt = o.ask) }; return }
                 lang = o.lang; heardIt = o.heard; overruled = o.overruled
                 Live.language = if (heardIt) lang ?: "" else ""
@@ -181,8 +203,6 @@ class ProcessService : Service() {
                 }
                 if (segs == null) { aborted = true; return@chunks false }
                 if (detected.isEmpty()) detected = session.language()
-                // Listening found nothing it could name: the language whisper finds in the first
-                // piece holds for the rest, so the pieces agree and the style sentence applies.
                 if (lang == null && detected.isNotBlank()) { lang = detected; heardIt = true; Live.language = detected }
                 segs.forEach { segments += it.copy(startMs = it.startMs + startMs, endMs = it.endMs + startMs) }
                 true
@@ -192,23 +212,19 @@ class ProcessService : Service() {
         store.setTranscript(r, Paragraphs.build(segments, getString(R.string.no_speech)))
         store.update(r.id) { it.copy(spoken = lang ?: detected, heard = heardIt, overruled = overruled, doubt = "") }
         store.writeSegments(r, segments, lang ?: detected)
-        // 3. the listening copy, streamed in two passes: high-pass, loudness, AAC
-        if (app.prefs.settings.value.cleanOnPhone) {
+        // 3. the listening copy, streamed in two passes: high-pass, per-turn leveling, loudness, AAC
+        if (app.prefs.settings.value.cleanOnPhone && !r.cleaned) {
             Live.phase = "clean"; Live.percent = 0
             if (Normalize.cleanCopy(this, src, store.cleanTarget(r, "m4a"), totalMs, { Live.percent = it }, { cancelled.get() })) {
                 store.update(r.id) { it.copy(cleaned = true) }
             }
         }
-        // 4. the main points, written by a small model on the phone. Last on purpose: it is the
-        //    slowest and the least essential step, and a recording must never lose its transcript
-        //    because the summary failed. Silent when the model is not here — the setting offers it.
+        // 4. the main points, written by a small model on the phone.
         runSummary(app, r, lang ?: detected)
     }
 
     /**
      * Listen for the language over several passages of a recording [total] samples long (16 kHz).
-     * One decoding pass keeps only the windows [Language] will look at — a few seconds of memory
-     * whatever the length — and stops once past the last of them.
      */
     private fun listen(src: Uri, total: Long, session: WhisperSession): Language.Heard? {
         if (total <= 0) return null
@@ -234,29 +250,14 @@ class ProcessService : Service() {
         return heard
     }
 
-    /**
-     * The main points, written on the phone. Separate on purpose: it is the slowest and the least
-     * essential step, it must never cost a recording its transcript, and a recording transcribed
-     * long ago must be able to reach it without being transcribed again.
-     *
-     * Two guards, both learned the hard way. The attempt is counted BEFORE it starts, because the
-     * failure to fear is the one that takes the whole application with it: without the count, the
-     * queue would pick the same recording again as soon as the service came back, and the phone
-     * would load two gigabytes of weights in a loop. And a phone whose memory is already spoken
-     * for is left alone until later rather than pushed into that failure.
-     */
     private fun runSummary(app: App, r: Recording, language: String) {
         val s = app.prefs.settings.value
         if (!s.summaryOnPhone || cancelled.get()) return
         if (!SummaryModel.isDownloaded(this) || app.store.summaryFile(r).exists()) return
         if (r.summaryTries >= Recording.MAX_SUMMARY_TRIES) return
         val text = app.store.transcript(r)
-        // Marked transcribed but nothing on disk: leave it, and do not come back to it in this
-        // pass — every early return here must drop the recording, or the queue spins on it.
         if (text.isBlank()) { summaryFailedHere += r.id; return }
         if (!SummaryModel.roomRightNow(this)) {
-            // Not a failure and not counted, but this pass must let it go — otherwise the queue
-            // would come straight back to it and spin on the same check.
             android.util.Log.i("ReadersLlama", "not enough free memory right now, the summary waits")
             summaryFailedHere += r.id
             return
@@ -275,28 +276,48 @@ class ProcessService : Service() {
         }
         if (points != null && !cancelled.get()) {
             app.store.setSummary(r, points)
-            app.store.update(r.id) { it.copy(summaryTries = 0) }   // done: nothing left to count
+            app.store.update(r.id) { it.copy(summaryTries = 0) }
         } else if (!cancelled.get()) {
-            summaryFailedHere += r.id                              // not again in this pass
+            summaryFailedHere += r.id
         } else {
-            // Stopped by hand: that is not a failure, and it must not use up one of the two goes.
             app.store.update(r.id) { it.copy(summaryTries = (it.summaryTries - 1).coerceAtLeast(0)) }
         }
     }
 
     private fun finish() {
-        if (running) return   // a start that arrived as the pass was ending has relaunched it
+        if (running) return
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelfResult(lastStartId)
     }
 
     override fun onDestroy() { scope.cancel(); runCatching { if (lock?.isHeld == true) lock?.release() }; super.onDestroy() }
 
+    /** Android 15+: the daily 6 h dataSync budget ran out; leave cleanly so the queue resumes on next open. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        wantWhisper.set(false)
+        wantModel.set(false)
+        cancelled.set(true)
+        WhisperLib.cancel()
+        scope.coroutineContext.cancelChildren()
+        Live.id = ""; Live.phase = ""; Live.percent = 0; Live.language = ""
+        running = false
+        runCatching { if (lock?.isHeld == true) lock?.release() }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     // ---- notification ----
 
-    private fun goForeground() {
+    private fun goForeground(): Boolean {
         val n = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(NOTIF_ID, n)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else startForeground(NOTIF_ID, n)
+            true
+        } catch (_: IllegalStateException) {
+            // Android 15+: background start refused or daily dataSync budget spent; work waits for next open.
+            false
+        }
     }
 
     private fun pushNotification() = (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification())
@@ -304,7 +325,7 @@ class ProcessService : Service() {
     private fun buildNotification(): Notification {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, getString(R.string.channel_processing), NotificationManager.IMPORTANCE_LOW).apply { setSound(null, null); enableVibration(false) })
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val cancel = PendingIntent.getService(this, 3, Intent(this, ProcessService::class.java).setAction(ACTION_CANCEL), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val title = (application as App).store.get(Live.id)?.title ?: getString(R.string.app_title)
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -321,14 +342,16 @@ class ProcessService : Service() {
     /** What the screens and the notification show while a recording is being worked on. */
     object Live {
         var id by mutableStateOf("")
-        var phase by mutableStateOf("")   // model | decode | language | transcribe | clean
+        var phase by mutableStateOf("")   // model | decode | language | transcribe | clean | summary
         /** The language heard on the recording being transcribed, once it is known. */
         var language by mutableStateOf("")
         var percent by mutableIntStateOf(0)
+        val busy: Boolean get() = id.isNotBlank() || phase.isNotBlank()
     }
 
     companion object {
         const val ACTION_CANCEL = "com.freedomfighter.readersrecorder.PROCESS_CANCEL"
+        const val ACTION_FETCH_WHISPER = "com.freedomfighter.readersrecorder.FETCH_WHISPER_MODEL"
         const val ACTION_FETCH_MODEL = "com.freedomfighter.readersrecorder.FETCH_SUMMARY_MODEL"
         private const val CHUNK_SECONDS = 300
         private const val CHANNEL_ID = "processing"
@@ -345,20 +368,10 @@ class ProcessService : Service() {
             else -> ctx.getString(R.string.phase_waiting)
         }
 
-        /**
-         * What is left to do on a recording: transcribe it, or — the setting being on, the model
-         * here, the points not written and the goes not used up — summarise one that is already
-         * transcribed. That second case is the ordinary one: the option is usually turned on after
-         * the fact, and a summary interrupted by a reboot would otherwise never be written again.
-         */
-        fun needsWork(app: App, r: Recording, s: com.freedomfighter.readersrecorder.data.Settings): Boolean {
+        fun needsWork(app: App, r: Recording, s: Settings): Boolean {
             if (r.durationMs <= 0 || r.error.isNotBlank() || r.mode(s.processing) != "phone") return false
-            // A question about the language waits on the recording's page: nothing until it is answered.
             if (!r.transcribed && r.doubt.isNotBlank()) return false
             if (!r.transcribed) return true
-            // Turning the option on applies to what is recorded from then on; the fifty recordings
-            // already there are not summarised in one silent night of processor time. Any older one
-            // gets its points from its own menu, which asks for them by name.
             return s.summaryOnPhone && (r.createdAt >= s.summarySince || r.summaryAsked) &&
                 r.summaryTries < Recording.MAX_SUMMARY_TRIES &&
                 SummaryModel.isDownloaded(app) && !app.store.summaryFile(r).exists()
@@ -369,12 +382,17 @@ class ProcessService : Service() {
             val app = ctx.applicationContext as App
             val s = app.prefs.settings.value
             if (app.store.recordings.value.none { needsWork(app, it, s) }) return
-            ContextCompat.startForegroundService(ctx, Intent(ctx, ProcessService::class.java))
+            runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, ProcessService::class.java)) }
+        }
+        /** Fetch the transcription model under the notification and the wake lock. */
+        fun fetchWhisper(ctx: Context) = runCatching {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, ProcessService::class.java).setAction(ACTION_FETCH_WHISPER))
         }
         /** Fetch the model that writes the points, under the notification and the wake lock. */
-        fun fetchModel(ctx: Context) = ContextCompat.startForegroundService(ctx,
-            Intent(ctx, ProcessService::class.java).setAction(ACTION_FETCH_MODEL))
+        fun fetchModel(ctx: Context) = runCatching {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, ProcessService::class.java).setAction(ACTION_FETCH_MODEL))
+        }
 
-        fun cancel(ctx: Context) = ctx.startService(Intent(ctx, ProcessService::class.java).setAction(ACTION_CANCEL))
+        fun cancel(ctx: Context) { runCatching { ctx.startService(Intent(ctx, ProcessService::class.java).setAction(ACTION_CANCEL)) } }
     }
 }

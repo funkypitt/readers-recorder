@@ -4,23 +4,23 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// One code base, two audiences. The public build is the one published on F-Droid; the private
-// one adds what only this workstation can serve (cleaning and transcription by the computer
-// behind the WebDAV folder). Its version code stays 500 ahead, so a public release can never
-// land on the phone as an "update" and quietly take those features away.
-val baseVersionCode = 29
-val baseVersionName = "1.17.0"
+// One code base, two audiences. The public build is published on Google Play and F-Droid; the
+// private one adds what only this workstation can serve (cleaning and transcription by the
+// computer behind the WebDAV folder). Its version code stays 500 ahead, so a public release can
+// never land on the phone as an "update" and quietly take those features away.
+val baseVersionCode = 30
+val baseVersionName = "1.18.0"
 
 android {
     namespace = "com.freedomfighter.readersrecorder"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         // the speech module's native code (whisper, llama, the voice model's engine) comes for these two only
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         applicationId = "com.freedomfighter.readersrecorder"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = baseVersionCode
         versionName = baseVersionName
     }
@@ -29,8 +29,8 @@ android {
     productFlavors {
         create("publique") {
             dimension = "audience"
-            // Published on F-Droid. A cloud folder is an export: the phone sends what it made and
-            // waits for nothing in return.
+            // Published on Google Play and F-Droid. A cloud folder is an export: the phone sends
+            // what it made and waits for nothing in return.
             buildConfigField("boolean", "PRIVATE", "false")
         }
         create("prive") {
