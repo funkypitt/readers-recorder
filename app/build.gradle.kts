@@ -8,8 +8,8 @@ plugins {
 // private one adds what only this workstation can serve (cleaning and transcription by the
 // computer behind the WebDAV folder). Its version code stays 500 ahead, so a public release can
 // never land on the phone as an "update" and quietly take those features away.
-val baseVersionCode = 30
-val baseVersionName = "1.18.0"
+val baseVersionCode = 31
+val baseVersionName = "1.18.1"
 
 android {
     namespace = "com.freedomfighter.readersrecorder"

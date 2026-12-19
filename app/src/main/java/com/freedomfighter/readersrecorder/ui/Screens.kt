@@ -82,6 +82,7 @@ import com.freedomfighter.readersrecorder.sync.Sync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed class Screen {
     data object List : Screen()
@@ -850,6 +851,30 @@ fun ModelsScreen(nav: Nav, app: App) {
     val summaryFailed by app.modelError.collectAsState()
     var refreshTick by remember { mutableIntStateOf(0) }
     var actionFor by remember { mutableStateOf<String?>(null) }
+    var importingLocal by remember { mutableStateOf(false) }
+    var importMsg by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingLocal = true
+        importMsg = ""
+        scope.launch {
+            val slot = withContext(Dispatchers.IO) { InstalledModels.importLocalModel(context, uri) }
+            importingLocal = false
+            refreshTick++
+            if (slot != null) {
+                if (slot == InstalledModels.WHISPER.file) {
+                    app.whisperError.value = ""
+                    ProcessService.kick(context)
+                } else {
+                    app.modelError.value = ""
+                }
+                importMsg = context.getString(R.string.local_model_imported, slot)
+            } else {
+                importMsg = context.getString(R.string.local_model_unrecognised)
+            }
+        }
+    }
 
     val ownWhisper = remember(whisperFetching, refreshTick) { InstalledModels.hasOwnWhisper(context) }
     val whisperShared = remember(whisperFetching, refreshTick) { InstalledModels.whisperSharedFrom(context) }
@@ -935,6 +960,16 @@ fun ModelsScreen(nav: Nav, app: App) {
                             else -> app.fetchSummaryModel()
                         }
                     })
+                )
+                Rule(Modifier.padding(vertical = 8.dp))
+                TextRow(
+                    stringResource(R.string.import_local_model),
+                    secondary = when {
+                        importingLocal -> stringResource(R.string.importing_local_model)
+                        importMsg.isNotBlank() -> importMsg
+                        else -> stringResource(R.string.import_local_model_hint)
+                    },
+                    onClick = if (importingLocal) null else ({ pickModel.launch(arrayOf("*/*")) })
                 )
             }
             Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars))

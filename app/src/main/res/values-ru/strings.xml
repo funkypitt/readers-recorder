@@ -167,4 +167,9 @@
     <string name="error_worker_says">компьютер сообщает: %1$s</string>
     <string name="make_note">сделать заметку</string>
     <string name="make_note_failed">Reader\'s Notes не удалось принять эту заметку</string>
+    <string name="import_local_model">импортировать локальный файл модели (.bin / .gguf)…</string>
+    <string name="importing_local_model">импорт файла модели…</string>
+    <string name="import_local_model_hint">устанавливает Whisper или Qwen офлайн из сохранённой копии</string>
+    <string name="local_model_imported">модель импортирована: %1$s</string>
+    <string name="local_model_unrecognised">файл не распознан (ожидается полная модель Whisper large-v3-turbo .bin или Qwen .gguf)</string>
 </resources>

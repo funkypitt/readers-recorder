@@ -1,6 +1,8 @@
 package com.freedomfighter.readersrecorder.data
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.freedomfighter.readers.speech.share.Download
 import com.freedomfighter.readers.speech.share.ModelFiles
 import com.freedomfighter.readers.speech.summary.SummaryModel
@@ -71,20 +73,27 @@ object InstalledModels {
         ModelFiles.refresh()
     }
 
-    /** Human-readable name of a sibling Reader's package holding a shared model. */
-    fun siblingName(ctx: Context, pkg: String): String {
-        val fromPm = runCatching {
-            val info = ctx.packageManager.getApplicationInfo(pkg, 0)
-            ctx.packageManager.getApplicationLabel(info).toString().takeIf { it.isNotBlank() }
+    /** Import a user-picked local Whisper large-v3-turbo (.bin) or Qwen 2.5 3B (.gguf) file. */
+    fun importLocalModel(ctx: Context, uri: Uri): String? {
+        val allowed = setOf(WHISPER.file, SummaryModel.FILE)
+        val allSlots = listOf(Models.NORMAL.file, Models.HIGH.file, SummaryModel.FILE, "gemma-3-4b-it-Q4_K_M.gguf")
+        val preExisting = allSlots.filter { ModelFiles.own(ctx, it).isFile }.toSet()
+        val hint = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
         }.getOrNull()
-        if (fromPm != null) return fromPm
-        return when {
-            pkg.endsWith("readersnotes") -> "Reader's Notes"
-            pkg.endsWith("readerspodcasts") -> "Reader's Podcasts"
-            pkg.endsWith("readersaudio") -> "Reader's Audio Player"
-            pkg.endsWith("readersphone") -> "Reader's Phone"
-            pkg.endsWith("readersvideoeditor") -> "Reader's Video Editor"
-            else -> pkg.substringAfterLast('.')
+        val slot = ModelFiles.importLocalUri(ctx, uri, hint) ?: return null
+        if (slot !in allowed) {
+            if (slot !in preExisting) {
+                ModelFiles.own(ctx, slot).delete()
+                ModelFiles.refresh()
+            }
+            return null
         }
+        return slot
     }
+
+    /** Human-readable name of a sibling Reader's package holding a shared model. */
+    fun siblingName(ctx: Context, pkg: String): String = ModelFiles.siblingDisplayName(ctx, pkg)
 }
