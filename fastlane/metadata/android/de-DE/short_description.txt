@@ -1,0 +1,1 @@
+Sprachrekorder nur mit Text, Offline-Transkription, optional WebDAV

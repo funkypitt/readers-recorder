@@ -1,0 +1,11 @@
+Reader's Recorder nimmt Sprache mit einem Tipp auf – auch bei ausgeschaltetem Bildschirm – oder importiert eine vorhandene Audiodatei und transkribiert sie dann vollständig auf dem Telefon. Aufgeräumte, reine Textoberfläche ohne Symbole (schwarz-weiß oder sanfte Farbpaletten, drei Schriften, drei Textgrößen), gebaut für Lesbarkeit und digitale Ruhe.
+
+Was die App auszeichnet:
+• Sehr genaue Offline-Transkription (Whisper large-v3-turbo, 574 MB, einmalig heruntergeladen): Die gesprochene Sprache wird beim Zuhören erkannt, dazu Satzzeichen und Absätze an Pausen und Stimmwechseln.
+• Pegelangeglichene Hörkopie, auf dem Gerät erzeugt: Hochpass bei 60 Hz, Angleichung der Stimmen je Redebeitrag, wenn die Sprechenden unterschiedlich weit entfernt sitzen, Lautheit auf −19 LUFS normalisiert, ohne Kompression.
+• Wichtigste Punkte (Beta, optional, Telefone mit 6 GB RAM oder mehr), lokal verfasst, mit vollständiger Verwaltung der installierten Modelle und Löschen mit einem Tipp.
+• Lokaler Dateiexport (.txt, Audio), direkte Übergabe an Reader's Notes und optionaler Export in den eigenen WebDAV-Ordner (kDrive, Nextcloud…). Zwei Widgets für den Startbildschirm (aufnehmen, anhören).
+
+Geräteanforderungen: modernes 64-Bit-Telefon (4 GB RAM oder mehr empfohlen; die Transkription stellt Genauigkeit vor Geschwindigkeit).
+
+Kein Konto, keine Werbung, kein Tracking: Standardmäßig verlässt nichts das Telefon. Sechs Sprachen (Englisch, Französisch, Deutsch, Spanisch, Portugiesisch, Russisch). Freie Software, MIT-Lizenz.

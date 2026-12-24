@@ -1,0 +1,11 @@
+O Reader's Recorder grava a voz com um toque — mesmo com o ecrã desligado — ou importa um ficheiro de áudio existente, e depois transcreve-o inteiramente no telemóvel. Interface limpa, só de texto e sem ícones (preto e branco ou paletas suaves, três tipos de letra, três tamanhos de texto), feita para a legibilidade e a calma digital.
+
+O que o distingue:
+• Transcrição offline de alta precisão (Whisper large-v3-turbo, 574 MB transferidos uma única vez): língua falada reconhecida pela escuta, pontuação e parágrafos cortados nas pausas e nas mudanças de voz.
+• Cópia de escuta nivelada, feita no dispositivo: filtro passa-alto de 60 Hz, nivelamento da voz por vez de fala quando as pessoas estão a distâncias diferentes, volume sonoro normalizado a −19 LUFS sem compressão.
+• Pontos principais (beta, opcional, telemóveis com 6 GB de RAM ou mais) redigidos localmente, com gestão completa dos modelos instalados e eliminação com um toque.
+• Exportação local de ficheiros (.txt, áudio), envio direto para o Reader's Notes e exportação opcional para a sua própria pasta WebDAV (kDrive, Nextcloud…). Dois widgets de ecrã inicial (gravar, ouvir).
+
+Requisitos do dispositivo: telemóvel moderno de 64 bits (recomendam-se 4 GB de RAM ou mais; a transcrição dá prioridade à precisão sobre a velocidade).
+
+Sem conta, sem publicidade, sem rastreio: por omissão, nada sai do telemóvel. Seis línguas (inglês, francês, alemão, espanhol, português, russo). Software livre, licença MIT.
